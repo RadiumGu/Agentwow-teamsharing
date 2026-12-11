@@ -1,0 +1,187 @@
+#!/usr/bin/python3
+"""假 systemctl --user（只给模拟用）。单元在 $HOME/.config/systemd/user/；daemon-reload 才重新读文件（和真的一样：改了不 reload 不生效）。
+drop-in：<单元>.d/*.conf 按文件名排，在主文件之后读；Environment= 同名的后面的算，空的清掉；OnCalendar= 空的清掉；%h = $HOME。
+多一个假动词 fire：定时器开着就跑一轮 service（代替「等 3 分钟」）。状态在 $SIMROOT/sd.json，service 的输出追加到 $SIMROOT/journal.log。"""
+import glob
+import json
+import os
+import shlex
+import subprocess
+import sys
+
+ROOT = os.environ["SIMROOT"]
+HOME = os.environ["HOME"]
+UD = os.path.join(HOME, ".config", "systemd", "user")
+ST = os.path.join(ROOT, "sd.json")
+JOURNAL = os.path.join(ROOT, "journal.log")
+
+
+def load_state():
+    try:
+        return json.load(open(ST))
+    except (OSError, ValueError):
+        return {"loaded": {}, "timers": {}, "busy": {}, "result": {}}
+
+
+def save_state(st):
+    json.dump(st, open(ST, "w"), indent=1)
+
+
+def norm_cal(v):
+    return {"*:0/3": "*-*-* *:00/3:00", "hourly": "*-*-* *:00:00", "*:0/5": "*-*-* *:00/5:00"}.get(v, v)
+
+
+def parse(unit):
+    main = os.path.join(UD, unit)
+    if not os.path.exists(main):
+        return None
+    drops = sorted(glob.glob(os.path.join(UD, unit + ".d", "*.conf")), key=os.path.basename)
+    env, cal, exe, warn = {}, [], None, []
+    for p in [main] + drops:
+        sec = None
+        for ln in open(p, encoding="utf-8"):
+            ln = ln.strip()
+            if not ln or ln[0] in "#;":
+                continue
+            if ln.startswith("["):
+                sec = ln.strip("[]")
+                continue
+            k, _, v = ln.partition("=")
+            v = v.replace("%h", HOME)
+            if k == "Environment":
+                if sec != "Service":
+                    warn.append(f"{p}: Unknown key name 'Environment' in section '{sec}', ignoring.")
+                    continue
+                if not v:
+                    env = {}
+                for a in shlex.split(v):
+                    n, _, x = a.partition("=")
+                    env[n] = x
+            elif k == "OnCalendar" and sec == "Timer":
+                cal = [] if not v else cal + [norm_cal(v)]
+            elif k == "ExecStart" and sec == "Service":
+                exe = v or None
+    return {"env": env, "cal": cal, "exec": exe, "dropins": drops, "warn": warn}
+
+
+def fmt_env(env):
+    out = []
+    for k, v in env.items():
+        a = f"{k}={v}"
+        out.append('"' + a.replace("\\", "\\\\").replace('"', '\\"') + '"' if any(c in a for c in " \t\"'") else a)
+    return " ".join(out)
+
+
+def run_service(st, unit):
+    u = st["loaded"].get(unit)
+    if not u or not u["exec"]:
+        print(f"Failed to start {unit}: Unit {unit} not found.", file=sys.stderr)
+        return 5
+    base = {k: os.environ[k] for k in ("HOME", "PATH", "LANG", "SIMROOT", "TMPDIR", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY",
+                                       "AWS_SESSION_TOKEN", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_EC2_METADATA_DISABLED") if k in os.environ}
+    env = dict(base, **u["env"])
+    p = subprocess.run(shlex.split(u["exec"]), env=env, cwd=HOME, capture_output=True, text=True, timeout=600)
+    with open(JOURNAL, "a") as f:
+        f.write(f"--- {unit} start (exit {p.returncode})\n{p.stdout}{p.stderr}")
+    st["result"][unit] = "success" if p.returncode == 0 else "failed"
+    save_state(st)
+    if p.returncode:
+        print(f"Job for {unit} failed because the control process exited with error code.", file=sys.stderr)
+        return 1
+    return 0
+
+
+def main(a):
+    a = [x for x in a if x not in ("--user", "--no-pager", "-q", "--quiet")]
+    if not a:
+        return 1
+    verb, args = a[0], a[1:]
+    st = load_state()
+    if verb == "daemon-reload":
+        st["loaded"] = {}
+        for p in glob.glob(os.path.join(UD, "*.service")) + glob.glob(os.path.join(UD, "*.timer")):
+            u = parse(os.path.basename(p))
+            st["loaded"][os.path.basename(p)] = u
+            for w in u["warn"]:
+                print(w, file=sys.stderr)
+        save_state(st)
+        return 0
+    if verb == "cat":
+        rc = 0
+        for unit in args:
+            main_p = os.path.join(UD, unit)
+            if not os.path.exists(main_p):
+                print(f"No files found for {unit}.", file=sys.stderr)
+                rc = 1
+                continue
+            for p in [main_p] + sorted(glob.glob(os.path.join(UD, unit + ".d", "*.conf"))):
+                print(f"# {p}\n{open(p).read()}")
+        return rc
+    if verb == "show":
+        props, value, unit = [], False, None
+        i = 0
+        while i < len(args):
+            if args[i] == "-p":
+                props += args[i + 1].split(","); i += 2; continue
+            if args[i] == "--value":
+                value = True
+            else:
+                unit = args[i]
+            i += 1
+        u = st["loaded"].get(unit) or {"env": {}, "cal": [], "dropins": []}
+        for pr in props:
+            if pr == "Environment":
+                v = [fmt_env(u["env"])]
+            elif pr == "DropInPaths":
+                v = [" ".join(u.get("dropins") or [])]
+            elif pr == "TimersCalendar":
+                v = ["{ OnCalendar=%s ; next_elapse=n/a }" % c for c in u.get("cal") or []] or [""]
+            elif pr == "ActiveState":
+                if st["busy"].get(unit, 0) > 0:
+                    st["busy"][unit] -= 1
+                    save_state(st)
+                    v = ["activating"]
+                elif unit.endswith(".timer"):
+                    v = ["active" if st["timers"].get(unit) else "inactive"]
+                else:
+                    v = ["failed" if st["result"].get(unit) == "failed" else "inactive"]
+            else:
+                v = [""]
+            for x in v:
+                print(x if value else f"{pr}={x}")
+        return 0
+    if verb in ("stop", "start", "restart"):
+        rc = 0
+        for unit in args:
+            if unit not in st["loaded"]:
+                print(f"Failed to {verb} {unit}: Unit {unit} not loaded.", file=sys.stderr)
+                rc = 5
+                continue
+            if unit.endswith(".timer"):
+                if verb == "stop" and st["timers"].get(unit):
+                    st["busy"][unit.replace(".timer", ".service")] = 1    # 停的时候正好有一轮在跑：等它
+                st["timers"][unit] = verb != "stop"
+                save_state(st)
+            elif verb != "stop":
+                rc = run_service(st, unit) or rc
+        return rc
+    if verb == "fire":
+        unit = args[0]
+        if not st["timers"].get(unit):
+            print(f"fake: {unit} is not running, nothing fires", file=sys.stderr)
+            return 3
+        return run_service(st, unit.replace(".timer", ".service"))
+    if verb == "is-active":
+        unit = args[0]
+        return 0 if (st["timers"].get(unit) if unit.endswith(".timer") else False) else 3
+    if verb == "list-timers":
+        print("NEXT LEFT LAST PASSED UNIT ACTIVATES")
+        for unit in args or sorted(st["timers"]):
+            if st["timers"].get(unit):
+                print(f"n/a n/a n/a n/a {unit} {unit.replace('.timer', '.service')}")
+        return 0
+    print(f"fake systemctl: unsupported {a}", file=sys.stderr)
+    return 1
+
+
+sys.exit(main(sys.argv[1:]))

@@ -1,0 +1,13 @@
+# 新装用：放到 ~/.config/systemd/user/agw-share.timer。每 3 分钟一次（追问、消息一来一回 3–6 分钟），随机错开 0–20 秒。
+# 上一轮没跑完，systemd 不会再起一轮（oneshot）。升级的用 agw-share.timer.d/3min.conf，不用换这个文件。
+[Unit]
+Description=AgenticWoW peer share v1.4.1, every 3 minutes
+
+[Timer]
+OnCalendar=*:0/3
+RandomizedDelaySec=20
+AccuracySec=5s
+Persistent=false
+
+[Install]
+WantedBy=timers.target

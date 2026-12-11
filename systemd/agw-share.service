@@ -1,0 +1,28 @@
+# 新装用的用户级单元（不用 root）：放到 ~/.config/systemd/user/agw-share.service，把 <TEAM> 换成你们的队名。
+#   systemctl --user daemon-reload && systemctl --user enable --now agw-share.timer
+#   日志：journalctl --user -u agw-share -n 50
+# 前提：loginctl show-user $USER -p Linger 要是 yes（不然退出登录后定时器不跑）。
+# 已经装过、要升级的：别用这个文件盖掉你们的 service，用 agw-share.service.d/v14.conf（见 UPGRADE.md）。
+[Unit]
+Description=AgenticWoW peer share v1.4.1 (pull peers, publish ours, answer follow-up questions, messages)
+
+[Service]
+Type=oneshot
+Environment=TEAM=<TEAM>
+Environment=HUB=agw-peer-share-yrfklq
+Environment=AWS_REGION=ap-northeast-1
+# 可选：发布前先跑你们自己的导出（写进 OUT 的 <种类>.jsonl）；发布目录不是 ~/agw-share/out/v1 的，设 OUT
+# Environment="PUBLISH_CMD=python3 %h/agw-share/my_export.py"
+# Environment=OUT=%h/agw-share/out/v1
+# 3 分钟一轮时，导出隔 1 小时才重跑一次
+Environment=PUBLISH_EVERY_S=3600
+# 追问和认领；答题用包里现成的 hook（只读 OUT 里的 jsonl）。你们有自己的 hook，就换掉这一行
+Environment=QA=1
+Environment="QA_HOOK=python3 -I %h/agw-share/scripts/qa_hook_basic.py"
+# 消息（msg）：收别队发给你们的，发 msg.py send 写进发件箱的
+Environment=MSG=1
+# 你们自己加了 schema.py 里没有的新种类（OUT 里的 <新种类>.jsonl）要发出去时才开；只多写字段不用开
+# Environment=EXT_AUTO=1
+ExecStart=/bin/bash %h/agw-share/scripts/share_sync.sh
+TimeoutStartSec=170
+Nice=10

@@ -1,0 +1,96 @@
+#!/usr/bin/python3
+"""假 aws（只给模拟用）：s3 sync / s3 cp，桶是 $SIMROOT/hub/<bucket>/。每次调用记一行到 $SIMROOT/aws.log。"""
+import fnmatch
+import json
+import os
+import shutil
+import sys
+
+ROOT = os.environ["SIMROOT"]
+HUB = "agw-peer-share-yrfklq"
+LOG = os.path.join(ROOT, "aws.log")
+
+
+def loc(u):
+    if u.startswith("s3://"):
+        b, _, k = u[5:].partition("/")
+        if b != HUB:
+            sys.stderr.write(f"fatal error: NoSuchBucket {b}\n")
+            sys.exit(1)
+        return ("s3", k, os.path.join(ROOT, "hub", b, k))
+    return ("fs", u, u)
+
+
+def files(d):
+    out = {}
+    if os.path.isdir(d):
+        for dp, _, fns in os.walk(d):
+            for f in fns:
+                p = os.path.join(dp, f)
+                out[os.path.relpath(p, d)] = p
+    return out
+
+
+def main(a):
+    if a[:1] != ["s3"] or len(a) < 2:
+        sys.stderr.write(f"fake aws: unsupported {a}\n")
+        return 2
+    op, rest = a[1], a[2:]
+    pos, ex, delete = [], [], False
+    i = 0
+    while i < len(rest):
+        x = rest[i]
+        if x in ("--exclude",):
+            ex.append(rest[i + 1]); i += 2; continue
+        if x in ("--region", "--include"):
+            i += 2; continue
+        if x == "--delete":
+            delete = True
+        elif not x.startswith("--"):
+            pos.append(x)
+        i += 1
+    rec = {"op": op, "args": pos, "writes": [], "deletes": []}
+    if op == "cp":
+        src, dst = pos
+        if dst == "-":
+            k, s, sp = loc(src)
+            if not os.path.exists(sp):
+                sys.stderr.write("fatal error: An error occurred (404) when calling the HeadObject operation: Not Found\n")
+                return 1
+            sys.stdout.write(open(sp).read())
+        else:
+            _, sk, sp = loc(src)
+            k, dk, dp = loc(dst)
+            os.makedirs(os.path.dirname(dp), exist_ok=True)
+            shutil.copy2(sp, dp)
+            if k == "s3":
+                rec["writes"].append(dk)
+    elif op == "sync":
+        src, dst = pos
+        sk, s, sp = loc(src)
+        dk, d, dp = loc(dst)
+        keep = lambda rel: not any(fnmatch.fnmatch(rel, p) for p in ex)  # noqa: E731
+        sf = {r: p for r, p in files(sp).items() if keep(r)}
+        df = {r: p for r, p in files(dp).items() if keep(r)}
+        for r, p in sorted(sf.items()):
+            q = os.path.join(dp, r)
+            if r in df and os.path.getsize(df[r]) == os.path.getsize(p) and int(os.path.getmtime(df[r])) == int(os.path.getmtime(p)):
+                continue
+            os.makedirs(os.path.dirname(q), exist_ok=True)
+            shutil.copy2(p, q)
+            if dk == "s3":
+                rec["writes"].append(os.path.join(d, r).replace("//", "/"))
+        if delete:
+            for r in sorted(set(df) - set(sf)):
+                os.remove(df[r])
+                if dk == "s3":
+                    rec["deletes"].append(os.path.join(d, r).replace("//", "/"))
+    else:
+        sys.stderr.write(f"fake aws: unsupported s3 {op}\n")
+        return 2
+    with open(LOG, "a") as f:
+        f.write(json.dumps(rec) + "\n")
+    return 0
+
+
+sys.exit(main(sys.argv[1:]))

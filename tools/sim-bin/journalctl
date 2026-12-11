@@ -1,0 +1,4 @@
+#!/bin/bash
+# 假 journalctl（只给模拟用）：-n N → 假 systemctl 记下的最后 N 行
+n=10; while [ $# -gt 0 ]; do [ "$1" = "-n" ] && { n=$2; shift; }; shift; done
+tail -n "$n" "$SIMROOT/journal.log" 2>/dev/null
