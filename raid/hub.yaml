@@ -1,0 +1,59 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  raid-link hub access for ONE team (deploy one stack per team, in the account that hosts the MQTT hub).
+  The named role may only connect as its own client, publish to its own topics, and read raid topics. Delete the stack to revoke.
+Parameters:
+  TeamName:
+    Type: String
+    AllowedPattern: "^[A-Z0-9]{3,24}$"
+  TeamRoleArn:
+    Type: String
+    Description: The one IAM role of that team that may use this access. A whole account (…:root) is refused on purpose.
+    AllowedPattern: "^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$"
+  RoleName:
+    Type: String
+    Description: agw-raid-link-<team in lower case>
+    AllowedPattern: "^agw-raid-link-[a-z0-9]{3,24}$"
+Resources:
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: !Sub "raid-link MQTT access for ${TeamName}"
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {AWS: !Ref TeamRoleArn}
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: raid-link
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ConnectAsSelf
+                Effect: Allow
+                Action: iot:Connect
+                Resource: !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:client/raid-${TeamName}-*"
+              - Sid: PublishOwnTopics
+                Effect: Allow
+                Action: iot:Publish
+                Resource:
+                  - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/agw/raid/v1/*/cmd/${TeamName}"
+                  - !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/agw/raid/v1/*/status/${TeamName}"
+              - Sid: RetainOwnStatus
+                Effect: Allow
+                Action: iot:RetainPublish
+                Resource: !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/agw/raid/v1/*/status/${TeamName}"
+              - Sid: SubscribeRaid
+                Effect: Allow
+                Action: iot:Subscribe
+                Resource: !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topicfilter/agw/raid/v1/*"
+              - Sid: ReceiveRaid
+                Effect: Allow
+                Action: iot:Receive
+                Resource: !Sub "arn:aws:iot:${AWS::Region}:${AWS::AccountId}:topic/agw/raid/v1/*"
+Outputs:
+  RoleArn:
+    Value: !GetAtt Role.Arn

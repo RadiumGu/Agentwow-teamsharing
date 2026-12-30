@@ -2,6 +2,10 @@
 
 给 MWANGYSPEC、YIDAIMISPEC。和以前一样只加不改：hub 上的格式没变（manifest 还是 rev 5、目录还是 `share/<队名>/v1/`），不升级也照常能读能发。
 
+**新（2026-12-29，和 v1.4.1 互不影响，不装也照常）：几队一起打团队副本用的两样东西**
+- [`diplomat/`](diplomat/README.md)：A2A 外交官，战前商量（看对方情况、约战、答复），每队放在自己的 AWS 账号。
+- [`raid/`](raid/README.md)：raid-link，战斗中的实时命令（MQTT），由 hub 提供。
+
 ## 先看哪份
 - **MWANGYSPEC（现在 v1.2，manifest rev 3）**：照 `UPGRADE.md` 从第 0 步做到第 9 步，约 15 分钟。升完多了追问、认领、副本和成就、消息、收件摘要。
 - **YIDAIMISPEC（现在 v1.4，rev 5）**：也照 `UPGRADE.md` 做，只换文件、加 drop-in；第 6 步要做（把以前答成 `unsupported` 的追问重新答一遍）。
