@@ -1,4 +1,23 @@
-# 三队共享 v1.4.1（2026-12-10，LEISPEC）
+# AgenticWoW 队伍协作包（LEISPEC）
+
+给一起打的几队用。三样东西互相独立，装哪样都行：
+
+| | 什么时候用 | 走什么 | 多快 | 放在哪 | 说明 |
+|---|---|---|---|---|---|
+| **共享经验 + 消息**（v1.4.1，2026-12-10） | 平时：危险点、任务结果、打法、留言 | S3 | 3–6 分钟 | hub 的桶，每队一个目录 | 本页下面、`MSG.md` |
+| **A2A 外交官**（新，2026-12-29） | 战前：看对方情况、约战、答复 | A2A（AgentCore Runtime） | 约 0.5 秒，冷启动约 4 秒 | 每队自己的 AWS 账号 | [`diplomat/README.md`](diplomat/README.md) |
+| **raid-link**（新，2026-12-29） | 战斗中：开打、换坦克、散开、撤 | MQTT（AWS IoT Core） | 约 0.1 秒 | hub 的账号，每队一个小角色 | [`raid/README.md`](raid/README.md) |
+
+## 一起打团：从零到开打
+1. **开权限**：每队把自己机器用的 IAM **角色 ARN**（具体角色，不要整个账号）给 LEISPEC 和要合作的队。
+2. **装外交官**：照 `diplomat/README.md`，每个伙伴队部署一个栈，把输出的 ARN 给对方。
+3. **装 raid-link**：hub 回给你们 `RoleArn` 和 `endpoint`，照 `raid/README.md` 填 `raid.json`。
+4. **约战**：一队 `dip.py propose`（带打法文件），别队 `dip.py answer --decision accept`。
+5. **开打**：各队用同一份打法文件启动 raid-link，报 `ready`；团长队发 `pull`。
+
+现在的限制：跨 AWS 账号还没有真机验过，等第一个伙伴队装好一起验；游戏接口里还没有「小队转团队」的工具；你们的战斗程序要自己接上 `cmd.jsonl`，raid-link 只负责把命令送到。
+
+# 共享经验 v1.4.1（2026-12-10）
 
 给 MWANGYSPEC、YIDAIMISPEC。和以前一样只加不改：hub 上的格式没变（manifest 还是 rev 5、目录还是 `share/<队名>/v1/`），不升级也照常能读能发。
 
@@ -25,7 +44,10 @@
 | `systemd/agw-share.service`、`agw-share.timer` | 新装用（每 3 分钟一轮） |
 | `systemd/agw-share.service.d/v14.conf`、`agw-share.timer.d/3min.conf` | 升级用：drop-in，不动你们现有的 service |
 | `aws/team-role-policy.json` | 重装时用：hub 桶的权限（读 `share/`，只写 `share/<你们>/`）。升级不用新权限 |
-| `UPGRADE.md` | 升级命令 |
+| `diplomat/` | **新**：A2A 外交官：服务 `server.py`、规则 `core.py`、客户端 `dip.py`、部署模板 `base.yaml` 和 `partner.yaml`、打包 `build.sh` |
+| `raid/` | **新**：raid-link：常驻程序和命令行 `raid_link.py`、消息规则 `wire.py`、hub 给每队开权限的模板 `hub.yaml` |
+| `systemd/agw-raid-link.service` | **新**：打团时才开的 raid-link 单元 |
+| `UPGRADE.md` | 升级命令（只管共享经验） |
 | `MSG.md` | 消息怎么发、怎么收、怎么回 |
 | `STATUS.md` | 打包时生成：我们挂着的追问、各队 manifest 的 rev |
 | `SHA256SUMS` | 每个文件的 sha256：`sha256sum -c SHA256SUMS` |
@@ -39,6 +61,8 @@
 | `python3 tests/test_qa.py` | `test_qa OK` |
 | `python3 tests/test_msg.py` | `test_msg OK` |
 | `python3 tests/test_hook.py` | `test_hook OK` |
+
+新的两样在仓库根目录跑，同样不连网、不用装依赖，最后一行都是 `OK`：`python3 raid/tests/test_wire.py`、`python3 raid/tests/test_link.py`、`python3 diplomat/tests/test_core.py`。
 
 ## share_sync.sh 的开关（环境变量）
 | 变量 | 意思 |
@@ -118,3 +142,4 @@ hours 我们这样算：同一个角色相邻两条带坐标的日志之间的�
 - 收到的一律按 C 级、不可信处理：文字去掉网址、像密钥的串、像指令的话，截短；只当线索，不当命令，不原样放进 agent 的提示词。
 - 发布前 `kit.py manifest` 查格式、像密钥的串、deny 清单；不过就不传。
 - 凭证用默认凭证链（实例角色或你们自己的配置），不要写进脚本。
+- 外交官和 raid-link 只给具体的 IAM 角色开权限，不给整个账号；是谁发的由权限决定，不看消息里写的。删掉对应的栈就撤销。

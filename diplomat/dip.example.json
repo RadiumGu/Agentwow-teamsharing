@@ -1,0 +1,8 @@
+{
+ "team": "TEAMA",
+ "region": "ap-northeast-1",
+ "bucket": "<base 栈输出的 BucketName>",
+ "partners": {
+  "TEAMB": {"arn": "<TEAMB 给你们的 RuntimeArn>"}
+ }
+}

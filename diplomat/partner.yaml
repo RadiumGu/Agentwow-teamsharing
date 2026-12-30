@@ -1,0 +1,79 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Diplomat for ONE partner team, in your own account. Only the partner's named IAM role may call it, and it can only write to that
+  partner's inbox folder and read your public card. Delete the stack to end the relation.
+Parameters:
+  TeamName: {Type: String, AllowedPattern: "^[A-Z0-9]{3,24}$", Description: Your team}
+  PartnerTeam: {Type: String, AllowedPattern: "^[A-Z0-9]{3,24}$", Description: The team that will call this diplomat}
+  PartnerRoleArn:
+    Type: String
+    Description: The one IAM role of the partner that may call. A whole account (…:root) is refused on purpose.
+    AllowedPattern: "^arn:aws:iam::[0-9]{12}:role/[A-Za-z0-9+=,.@_/-]+$"
+  Bucket: {Type: String, Description: BucketName from base.yaml}
+  CodeKey: {Type: String, Description: "code/diplomat-<hash>.zip, printed by build.sh"}
+Resources:
+  Role:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: bedrock-agentcore.amazonaws.com}
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: {"aws:SourceAccount": !Ref AWS::AccountId}
+              ArnLike: {"aws:SourceArn": !Sub "arn:aws:bedrock-agentcore:${AWS::Region}:${AWS::AccountId}:*"}
+      Policies:
+        - PolicyName: diplomat
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Sid: WriteInbox, Effect: Allow, Action: s3:PutObject, Resource: !Sub "arn:aws:s3:::${Bucket}/in/${PartnerTeam}/*"}
+              - {Sid: ReadCard, Effect: Allow, Action: s3:GetObject, Resource: !Sub "arn:aws:s3:::${Bucket}/out/about.json"}
+              - Sid: CountInbox
+                Effect: Allow
+                Action: s3:ListBucket
+                Resource: !Sub "arn:aws:s3:::${Bucket}"
+                Condition: {StringEquals: {"s3:prefix": !Sub "in/${PartnerTeam}/"}}
+              - Sid: Logs
+                Effect: Allow
+                Action: [logs:CreateLogGroup, logs:CreateLogStream, logs:PutLogEvents, logs:DescribeLogStreams]
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/bedrock-agentcore/runtimes/*"
+              - Sid: LogGroups
+                Effect: Allow
+                Action: logs:DescribeLogGroups
+                Resource: !Sub "arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:*"
+  Runtime:
+    Type: AWS::BedrockAgentCore::Runtime
+    Properties:
+      AgentRuntimeName: !Sub "agw_diplomat_${TeamName}_for_${PartnerTeam}"
+      Description: !Sub "${TeamName} diplomat, callable only by ${PartnerTeam}"
+      RoleArn: !GetAtt Role.Arn
+      ProtocolConfiguration: A2A
+      NetworkConfiguration: {NetworkMode: PUBLIC}
+      LifecycleConfiguration: {IdleRuntimeSessionTimeout: 300, MaxLifetime: 3600}
+      AgentRuntimeArtifact:
+        CodeConfiguration:
+          Code: {S3: {Bucket: !Ref Bucket, Prefix: !Ref CodeKey}}
+          EntryPoint: [server.py]
+          Runtime: PYTHON_3_13
+      EnvironmentVariables: {DIP_ME: !Ref TeamName, DIP_PARTNER: !Ref PartnerTeam, DIP_BUCKET: !Ref Bucket, DIP_HOST: 0.0.0.0}
+  RuntimePolicy:
+    Type: AWS::BedrockAgentCore::ResourcePolicy
+    Properties:
+      ResourceArn: !GetAtt Runtime.AgentRuntimeArn
+      Policy: !Sub >-
+        {"Version":"2012-10-17","Statement":[{"Sid":"Partner","Effect":"Allow","Principal":{"AWS":"${PartnerRoleArn}"},
+        "Action":["bedrock-agentcore:InvokeAgentRuntime","bedrock-agentcore:GetAgentCard"],"Resource":"${Runtime.AgentRuntimeArn}"}]}
+  EndpointPolicy:
+    Type: AWS::BedrockAgentCore::ResourcePolicy
+    Properties:
+      ResourceArn: !Sub "${Runtime.AgentRuntimeArn}/runtime-endpoint/DEFAULT"
+      Policy: !Sub >-
+        {"Version":"2012-10-17","Statement":[{"Sid":"Partner","Effect":"Allow","Principal":{"AWS":"${PartnerRoleArn}"},
+        "Action":["bedrock-agentcore:InvokeAgentRuntime","bedrock-agentcore:GetAgentCard"],"Resource":"${Runtime.AgentRuntimeArn}/runtime-endpoint/DEFAULT"}]}
+Outputs:
+  RuntimeArn:
+    Description: Give this to the partner (conf.partners.<you>.arn)
+    Value: !GetAtt Runtime.AgentRuntimeArn

@@ -1,0 +1,11 @@
+# 打团时才开的用户级单元：放到 ~/.config/systemd/user/agw-raid-link.service。
+#   开：systemctl --user start agw-raid-link    关：systemctl --user stop agw-raid-link    日志：journalctl --user -u agw-raid-link -f
+# 不要 enable：平时不用连着。路径按你们放的地方改。
+[Unit]
+Description=AgenticWoW raid-link (MQTT, only during a raid)
+
+[Service]
+ExecStart=%h/agw-share/raid-venv/bin/python %h/agw-share/raid-link/raid_link.py run --conf %h/agw-share/raid.json
+KillSignal=SIGINT
+Restart=on-failure
+RestartSec=2
